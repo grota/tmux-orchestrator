@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An agent event that changes no session total no longer rewrites the totals, which halves the full redraws that made the sidebar flicker while agents run tools.
 - Clicking and double-clicking sidebar rows works with tmux builds that report side status clicks as `SideStatus` keys.
 - The plugin no longer rebinds the status line's `MouseDown1Status` and `DoubleClick1Status`.
 

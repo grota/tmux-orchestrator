@@ -322,8 +322,38 @@ waiting_counts() {
 
 # Session totals.  @agent_waiting_w is the width the waiting counts take on the
 # session row, so the session name is truncated to leave room for them.
+# Reporters of different panes update the same totals, so the session lock
+# makes each read, count and write see the writes before it.
 recompute_session() {
+	with_pane_lock "session-$1" recompute_session_locked "$1"
+}
+
+# queue_session_opt SID KNOWN STORED NAME [VALUE]
+# Queues setting NAME to VALUE, or unsetting it without VALUE, unless STORED
+# (the session's show-options lines, valid when KNOWN is 1) already has it.
+# Every set-option makes tmux redraw every client, even when the value does
+# not change (SPEC.md D25).
+queue_session_opt() {
+	local sid=$1 known=$2 stored=$3 name=$4 n v cur='' found=0
+	if ((known)); then
+		while read -r n v; do
+			[[ $n == "$name" ]] || continue
+			found=1 cur=$v
+			break
+		done <<<"$stored"
+	fi
+	if (($# >= 5)); then
+		((known && found)) && [[ $cur == "$5" ]] && return 0
+		queue set-option -t "$sid" "$name" "$5"
+	else
+		((known && !found)) && return 0
+		queue set-option -u -t "$sid" "$name"
+	fi
+}
+
+recompute_session_locked() {
 	local sid=$1 n rollup waiting count=0 states=() b e d blocked=0 error=0 finished=0 width=0 name value
+	local stored='' known=0
 	while IFS=$US read -r n rollup waiting; do
 		[[ $n =~ ^[0-9]+$ ]] || continue
 		((n > 0)) || continue
@@ -333,24 +363,27 @@ recompute_session() {
 		[[ $b$e$d =~ ^[0-9]+$ ]] || continue
 		blocked=$((blocked + b)) error=$((error + e)) finished=$((finished + d))
 	done < <(tmux_do list-panes -s -t "$sid" -F "#{@agent_n}$US#{@agent_pane_rollup}$US#{@agent_pane_waiting}" || true)
-	queue set-option -t "$sid" @agent_count "$count"
+	# Without -A, show-options lists only the session's own options.  When it
+	# fails, every total is written.
+	stored=$(tmux_do show-options -t "$sid") && known=1
+	queue_session_opt "$sid" "$known" "$stored" @agent_count "$count"
 	if ((count == 0)); then
-		queue set-option -u -t "$sid" @agent_rollup
+		queue_session_opt "$sid" "$known" "$stored" @agent_rollup
 	else
-		queue set-option -t "$sid" @agent_rollup "$(agent_rollup "${states[@]}")"
+		queue_session_opt "$sid" "$known" "$stored" @agent_rollup "$(agent_rollup "${states[@]}")"
 	fi
 	for name in blocked error done; do
 		value=$blocked
 		[[ $name == error ]] && value=$error
 		[[ $name == done ]] && value=$finished
 		if ((value > 0)); then
-			queue set-option -t "$sid" "@agent_${name}_n" "$value"
+			queue_session_opt "$sid" "$known" "$stored" "@agent_${name}_n" "$value"
 			width=$((width + ${#value} + 2))
 		else
-			queue set-option -u -t "$sid" "@agent_${name}_n"
+			queue_session_opt "$sid" "$known" "$stored" "@agent_${name}_n"
 		fi
 	done
-	queue set-option -t "$sid" @agent_waiting_w "$width"
+	queue_session_opt "$sid" "$known" "$stored" @agent_waiting_w "$width"
 	flush
 }
 

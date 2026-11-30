@@ -389,6 +389,26 @@ tmux -L "$S" set-option -p -t "$P0" @agent_1_since 100
 "$BIN" report --pane "$P0" --kind claude --event UserPromptSubmit --session-id s-new
 [[ $(opt "$P0" @agent_1_since) -gt 100 ]] || fail 'new session kept the old time in state'
 
+# Unchanged session totals are not written again: tmux redraws every client on
+# every set-option, even one that keeps the value (SPEC.md D25).
+report_state "$P0" working alpha-one claude s0
+CALLS="${TMPDIR:-/tmp}/tmux-orchestrator-calls-$$"
+SHIM="${TMPDIR:-/tmp}/tmux-orchestrator-shim-$$"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexec tmux "$@"\n' "$CALLS" >"$SHIM"
+chmod +x "$SHIM"
+: >"$CALLS"
+TMUX_BIN=$SHIM "$BIN" report --pane "$P0" --kind claude --event PostToolUse --session-id s0
+grep -q -- '-p -t' "$CALLS" || fail 'pane write missing from the shim log'
+grep -E -q -- 'set-option (-u )?-t ' "$CALLS" && fail 'unchanged session totals written again'
+# A changed total is still written, and a stray stored value is corrected.
+tmux -L "$S" set-option -t alpha @agent_count 99
+tmux -L "$S" set-option -t alpha @agent_error_n 5
+"$BIN" report --pane "$P0" --kind claude --event PermissionRequest --session-id s0
+assert_eq "$(tmux -L "$S" show-options -v -t alpha @agent_rollup)" blocked
+[[ $(tmux -L "$S" show-options -v -t alpha @agent_count) != 99 ]] || fail 'stale session count kept'
+assert_eq "$(tmux -L "$S" show-options -t alpha | grep -c '^@agent_error_n' || true)" 0
+rm -f "$CALLS" "$SHIM"
+
 # cleanup leaves no agent option.
 report_state "$P0" blocked alpha-one claude s0
 tmux -L "$S" set-option -p -t "$P1" @agent_extra old

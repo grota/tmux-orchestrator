@@ -1010,6 +1010,11 @@ The sidebar SHALL reflect a state change without manual refresh and MUST NOT red
 - **WHEN** a state change occurs while no client is attached
 - **THEN** the change is recorded and appears when a client next attaches
 
+#### Scenario: Session totals unchanged
+
+- **WHEN** an agent event leaves the session's agent count, rollup and waiting counts as they were
+- **THEN** the reporter does not write the session totals again
+
 ### Overflow
 
 When the listed rows do not fit the available height, the sidebar MUST keep the focused agent's row visible and MUST NOT scroll the terminal or accept keyboard scrolling.
@@ -2196,3 +2201,19 @@ Claude Code has its own messaging between sessions, the `SendMessage` tool. It d
 
 - `send` refuses a Claude Code sender with a Claude Code target and names `SendMessage`.
 - A process outside any agent can still type into a Claude Code agent.
+
+### D25. Session totals are written only when they change
+
+Every `set-option` makes tmux redraw every attached client in full, panes and sidebar, even when the value does not change. Claude Code sends a hook for every tool call, and each report wrote the pane's slot and then the session totals in two tmux calls, so several busy agents redrew every client a few times a second and the sidebar flickered. The pane write always carries a new last agent event, which `send` and diagnosis rely on, but the totals rarely change.
+
+**Considered options**
+
+- **Skip every unchanged write, pane options included.** Rejected: the last agent event changes on nearly every event, so the pane write redraws anyway.
+- **Keep the last agent event outside tmux options.** Rejected: it would change the last agent event's contract and how `send` confirms a delivery.
+- **Compare the totals with the session's stored ones under a session lock.** Chosen.
+
+**Consequences**
+
+- An agent event that changes no total redraws clients once, not twice.
+- The reporter reads the totals with `show-options` without `-A`, so an inherited value never counts as stored. When the read fails, every total is written.
+- Reporters of different panes in one session update the totals one at a time, each from a fresh count.
