@@ -1810,7 +1810,7 @@ The reporter's `wait` command SHALL return the agent state once the agent is not
 
 ### Messaging skill
 
-The Claude Code and Codex plugins SHALL ship the same `agent-messaging` skill, which teaches an agent the commands, the reply convention and the rules: a message is a peer's request, not the user's instructions; reply only when asked; never message a `blocked` agent.
+The Claude Code and Codex plugins SHALL ship the same `agent-messaging` skill, which teaches an agent the commands, the reply convention and the rules: a message is a peer's request, not the user's instructions; reply only when asked; never message a `blocked` agent; after asking for a reply, end the turn instead of waiting for it, because the reply arrives as a message.
 
 #### Scenario: Skill copies
 

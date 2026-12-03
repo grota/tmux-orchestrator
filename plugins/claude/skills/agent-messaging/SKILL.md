@@ -27,26 +27,25 @@ Below, `T` stands for that `"$(tmux show-options -gv @tmux-orchestrator-reporter
 - `T send ADDRESS 'text'` types a message into that agent and presses Enter. Put `--` before text that starts with `--`.
   Use a quoted heredoc for long text: `T send %4 <<'EOF'` … `EOF`.
 - `T wait ADDRESS` returns when the agent stops working and prints its state.
-  It gives up after 100 seconds (exit 3); run it again to keep waiting.
+  It gives up after 100 seconds (exit 3).
 - `T read ADDRESS --lines 80` prints the end of the agent's screen.
+
+Use `wait` and `read` to check on an agent that owes you no reply, never to wait
+for an answer you asked for.
 
 An address is `%P` (a tmux pane), `%P:S` for an OpenCode tab, or a unique agent name.
 
 ## Asking another agent
 
-For a long task, send it and ask for a reply, then end your turn. The answer
-arrives later as an `<agent-message>` from that agent:
+Send the request, ask for a reply, then end your turn. The answer arrives later
+as an `<agent-message>` from that agent and starts your next turn:
 
 ```sh
 T send %4 'Review the diff in src/auth.ts. Reply with your findings when done.'
 ```
 
-For a quick question, send it with `--wait`, then read the answer off its screen:
-
-```sh
-T send %4 --wait 'Which test runner does this repo use?'
-T read %4 --lines 40
-```
+Do not run `wait` or `send --wait` after it, and do not read the answer off the
+agent's screen: the reply comes anyway, so you would get the answer twice.
 
 ## Rules
 
