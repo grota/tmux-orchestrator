@@ -69,7 +69,7 @@ set-hook -g client-session-changed 'join-pane -h -l 30 -s orchestrator:0.0'
 The orchestrator, in order of data flow:
 
 1. **Runs headless,** as a daemon or in a hidden tmux session.
-2. **Pushes status** into `@` user options and calls `refresh-client -S`. The side status line renders it everywhere.
+2. **Pushes status** into `@` user options. tmux redraws every client after each `set-option`, and the side status line renders it everywhere.
 3. **Opens a console** through a key binding that starts a modal floating pane with the interactive UI.
 4. **Receives events** from tmux hooks (`pane-exited`, `alert-bell`, `session-window-changed`) that call `run-shell` to notify it.
 

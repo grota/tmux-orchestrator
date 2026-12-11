@@ -407,6 +407,24 @@ tmux -L "$S" set-option -t alpha @agent_error_n 5
 assert_eq "$(tmux -L "$S" show-options -v -t alpha @agent_rollup)" blocked
 [[ $(tmux -L "$S" show-options -v -t alpha @agent_count) != 99 ]] || fail 'stale session count kept'
 assert_eq "$(tmux -L "$S" show-options -t alpha | grep -c '^@agent_error_n' || true)" 0
+# Unchanged pane options are not written again either, a name with spaces and
+# quotes included, and nothing forces a redraw (SPEC.md D25).
+"$BIN" report --pane "$P0" --kind claude --event PostToolUse --session-id s0 --name 'one "two" #3'
+: >"$CALLS"
+TMUX_BIN=$SHIM "$BIN" report --pane "$P0" --kind claude --event PostToolUse --session-id s0 --name 'one "two" #3'
+grep -q 'set-option' "$CALLS" && fail 'unchanged pane options written again'
+grep -q 'refresh-client' "$CALLS" && fail 'redraw forced'
+# A changed event is the only pane write.
+: >"$CALLS"
+TMUX_BIN=$SHIM "$BIN" report --pane "$P0" --kind claude --event PreToolUse --detail Bash --session-id s0
+assert_eq "$(grep -o 'set-option' "$CALLS" | wc -l | tr -d ' ')" 1
+grep -q '@agent_1_event' "$CALLS" || fail 'changed event not written'
+# A stray stored pane value is corrected, and a stray pane option unset.
+tmux -L "$S" set-option -p -t "$P0" @agent_1_name stray
+tmux -L "$S" set-option -p -t "$P0" @agent_more_n 3
+"$BIN" report --pane "$P0" --kind claude --event PostToolUse --session-id s0
+assert_eq "$(opt "$P0" @agent_1_name)" 'one "two" ##3'
+assert_eq "$(opt "$P0" @agent_more_n)" ''
 rm -f "$CALLS" "$SHIM"
 
 # cleanup leaves no agent option.

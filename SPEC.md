@@ -2225,21 +2225,22 @@ Claude Code has its own messaging between sessions, the `SendMessage` tool. It d
 - `send` refuses a Claude Code sender with a Claude Code target and names `SendMessage`.
 - A process outside any agent can still type into a Claude Code agent.
 
-### D25. Session totals are written only when they change
+### D25. Agent options are written only when they change
 
-Every `set-option` makes tmux redraw every attached client in full, panes and sidebar, even when the value does not change. Claude Code sends a hook for every tool call, and each report wrote the pane's slot and then the session totals in two tmux calls, so several busy agents redrew every client a few times a second and the sidebar flickered. The pane write always carries a new last agent event, which `send` and diagnosis rely on, but the totals rarely change.
+On tmux builds before upstream commit `736f06cb6` (2026-12-09), every `set-option` of a user option makes tmux recompute every client's size and status and redraw it in full, panes and sidebar, even when the value does not change. Claude Code sends a hook for every tool call, and each report rewrote about twenty pane options, wrote the session totals and then ran `refresh-client -S`, so several busy agents redrew every client many times a second and the sidebar flickered.
 
 **Considered options**
 
-- **Skip every unchanged write, pane options included.** Rejected: the last agent event changes on nearly every event, so the pane write redraws anyway.
+- **Skip only unchanged session totals.** Rejected: the pane write still sent about twenty `set-option` commands per report, each one a full recompute in tmux, although usually only the last agent event changed.
 - **Keep the last agent event outside tmux options.** Rejected: it would change the last agent event's contract and how `send` confirms a delivery.
-- **Compare the totals with the session's stored ones under a session lock.** Chosen.
+- **Compare every pane option and session total with the stored value, and drop `refresh-client`.** Chosen.
 
 **Consequences**
 
-- An agent event that changes no total redraws clients once, not twice.
-- The reporter reads the totals with `show-options` without `-A`, so an inherited value never counts as stored. When the read fails, every total is written.
-- Reporters of different panes in one session update the totals one at a time, each from a fresh count.
+- An agent event writes only the options it changes, usually just the last agent event, so it still redraws clients once. An event that changes nothing writes nothing.
+- `load_pane` reads the pane's own options (`show-options -p`, which leaves out inherited values) and their exact values in the call that already read the slots, so the comparison costs no extra tmux call. When the read fails, every option is written. A name written once in a batch is always written again in it.
+- The session totals are read with `show-options` without `-A` and compared under a session lock. Reporters of different panes in one session update them one at a time, each from a fresh count.
+- No command runs `refresh-client`: each command that changes what the sidebar shows does so with `set-option`, which redraws every client.
 
 ### D26. A desktop bar reads the session totals through a command
 

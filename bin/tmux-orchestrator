@@ -28,8 +28,15 @@ while IFS= read -r line; do
 	[[ $line == slots=* ]] && VISIBLE_SLOTS=${line#slots=}
 done <"$ROOT_DIR/lib/sidebar-format"
 SLOT_FIELDS='sid kind state since name name_raw event main subagents subagents_n subagents_state tasks tasks_n'
+PANE_SUMMARY_OPTS='@agent_n @agent_active @agent_active_name @agent_pane_rollup @agent_pane_waiting @agent_more_n @agent_more_state @agent_attached @agent_1_waiters'
+# The pane snapshot load_pane takes; see queue_pane_opt.
+SNAP=''
+SNAP_OPTS=''
+SNAP_PANE=''
+DIRTY=''
 US=$'\x1f'
 RS=$'\x1e'
+GS=$'\x1d'
 
 tmux_do() {
 	"${TMUX_CMD[@]}" "$@" 2>/dev/null
@@ -54,6 +61,9 @@ queue() {
 }
 
 flush() {
+	# The writes change the pane, so its snapshot no longer holds.
+	SNAP_PANE=''
+	DIRTY=''
 	((${#BATCH[@]})) || return 0
 	tmux_ok "${BATCH[@]}"
 	BATCH=()
@@ -77,11 +87,6 @@ unset_pane_opt() {
 
 unset_session_opt() {
 	tmux_ok set-option -u -t "$1" "$2"
-}
-
-refresh_clients() {
-	tmux_ok refresh-client -S || true
-	return 0
 }
 
 state_icon() {
@@ -157,7 +162,9 @@ EVENT=()
 SINCE=()
 
 load_pane() {
-	local pane=$1 i format
+	local pane=$1 i format snap name out slots
+	SNAP_PANE=''
+	DIRTY=''
 	SID=()
 	KIND=()
 	STATE=()
@@ -170,30 +177,78 @@ load_pane() {
 	LOADED_N=$N
 	((N > 0)) || return 0
 	format=''
+	snap=''
+	for name in $PANE_SUMMARY_OPTS; do
+		snap+="$name$US#{$name}$RS"
+	done
 	for ((i = 1; i <= N; i++)); do
 		format+="#{@agent_${i}_sid}$US#{@agent_${i}_kind}$US#{@agent_${i}_state}$US#{@agent_${i}_name_raw}$US#{@agent_${i}_event}$US#{@agent_${i}_since}$RS"
+		for name in $SLOT_FIELDS; do
+			snap+="@agent_${i}_$name$US#{@agent_${i}_$name}$RS"
+		done
 	done
+	# One call reads the slots and the snapshot that pane writes are compared
+	# with: show-options -p names the options the pane itself holds (no
+	# inherited ones), the format gives their exact values.
+	if ((${#format} + ${#snap} > 8000)); then
+		# tmux caps the size of a command: a pane with many tabs reads only
+		# its slots and is written in full.
+		out=$(tmux_do display-message -p -t "$pane" "$GS$format$GS") || out=''
+		snap=''
+	else
+		out=$(tmux_do show-options -p -t "$pane" \; display-message -p -t "$pane" "$GS$format$GS$snap") || out=''
+	fi
+	[[ $out == *"$GS"*"$GS"* ]] || out=''
+	slots=${out#*"$GS"}
+	slots=${slots%%"$GS"*}
 	i=1
 	while IFS=$US read -r -d "$RS" SID[i] KIND[i] STATE[i] RAW[i] EVENT[i] SINCE[i]; do
 		i=$((i + 1))
-	done <<<"$(tmux_do display-message -p -t "$pane" "$format" || true)"
+	done <<<"$slots"
+	[[ -n $out && -n $snap ]] || return 0
+	SNAP_OPTS=$'\n'${out%%"$GS"*}
+	SNAP=$RS${out##*"$GS"}
+	SNAP_PANE=$pane
+}
+
+# queue_pane_opt PANE NAME [VALUE]
+# Queues setting PANE's option NAME to VALUE, or unsetting it without VALUE,
+# unless the snapshot load_pane took of PANE shows it already so.  On the tmux
+# this runs on, every set-option recomputes every client's layout and status
+# and redraws it (SPEC.md D25).  A name written once is always written again,
+# so a later write in the same batch is never dropped.
+queue_pane_opt() {
+	local pane=$1 name=$2
+	if [[ -n $SNAP_PANE && $SNAP_PANE == "$pane" && $DIRTY != *" $name "* ]]; then
+		if (($# >= 3)); then
+			[[ $SNAP_OPTS == *$'\n'"$name "* && $SNAP == *"$RS$name$US$3$RS"* ]] && return 0
+		else
+			[[ $SNAP_OPTS == *$'\n'"$name "* ]] || return 0
+		fi
+	fi
+	DIRTY+=" $name "
+	if (($# >= 3)); then
+		queue set-option -p -t "$pane" "$name" "$3"
+	else
+		queue set-option -pu -t "$pane" "$name"
+	fi
 }
 
 write_slot() {
 	local pane=$1 i=$2
-	queue set-option -p -t "$pane" "@agent_${i}_sid" "${SID[i]-}"
-	queue set-option -p -t "$pane" "@agent_${i}_kind" "${KIND[i]-}"
-	queue set-option -p -t "$pane" "@agent_${i}_state" "$(agent_valid_state "${STATE[i]-}")"
-	queue set-option -p -t "$pane" "@agent_${i}_since" "${SINCE[i]-}"
-	queue set-option -p -t "$pane" "@agent_${i}_name" "$(escape_hash "${RAW[i]-}")"
-	queue set-option -p -t "$pane" "@agent_${i}_name_raw" "${RAW[i]-}"
-	queue set-option -p -t "$pane" "@agent_${i}_event" "${EVENT[i]-}"
+	queue_pane_opt "$pane" "@agent_${i}_sid" "${SID[i]-}"
+	queue_pane_opt "$pane" "@agent_${i}_kind" "${KIND[i]-}"
+	queue_pane_opt "$pane" "@agent_${i}_state" "$(agent_valid_state "${STATE[i]-}")"
+	queue_pane_opt "$pane" "@agent_${i}_since" "${SINCE[i]-}"
+	queue_pane_opt "$pane" "@agent_${i}_name" "$(escape_hash "${RAW[i]-}")"
+	queue_pane_opt "$pane" "@agent_${i}_name_raw" "${RAW[i]-}"
+	queue_pane_opt "$pane" "@agent_${i}_event" "${EVENT[i]-}"
 }
 
 clear_slot() {
 	local pane=$1 i=$2 field
 	for field in $SLOT_FIELDS; do
-		queue set-option -pu -t "$pane" "@agent_${i}_${field}"
+		queue_pane_opt "$pane" "@agent_${i}_${field}"
 	done
 }
 
@@ -208,23 +263,23 @@ write_pane_summary() {
 		clear_pane "$pane"
 		return 0
 	fi
-	queue set-option -p -t "$pane" @agent_n "$N"
-	queue set-option -p -t "$pane" @agent_pane_rollup "$(agent_rollup "${states[@]}")"
-	queue set-option -p -t "$pane" @agent_pane_waiting "$(waiting_counts "${states[@]}")"
+	queue_pane_opt "$pane" @agent_n "$N"
+	queue_pane_opt "$pane" @agent_pane_rollup "$(agent_rollup "${states[@]}")"
+	queue_pane_opt "$pane" @agent_pane_waiting "$(waiting_counts "${states[@]}")"
 	if ((${#extra[@]} > 0)); then
-		queue set-option -p -t "$pane" @agent_more_n "${#extra[@]}"
-		queue set-option -p -t "$pane" @agent_more_state "$(agent_rollup "${extra[@]}")"
+		queue_pane_opt "$pane" @agent_more_n "${#extra[@]}"
+		queue_pane_opt "$pane" @agent_more_state "$(agent_rollup "${extra[@]}")"
 	else
-		queue set-option -pu -t "$pane" @agent_more_n
-		queue set-option -pu -t "$pane" @agent_more_state
+		queue_pane_opt "$pane" @agent_more_n
+		queue_pane_opt "$pane" @agent_more_state
 	fi
 	if [[ ! $ACTIVE =~ ^[0-9]+$ ]] || ((ACTIVE < 1 || ACTIVE > N)); then
 		ACTIVE=1
 	fi
-	queue set-option -p -t "$pane" @agent_active "$ACTIVE"
+	queue_pane_opt "$pane" @agent_active "$ACTIVE"
 	# automatic-rename-format reads it: a format cannot look up the
 	# @agent_<i>_name of a computed slot (SPEC.md D14).
-	queue set-option -p -t "$pane" @agent_active_name "$(escape_hash "${RAW[ACTIVE]-}")"
+	queue_pane_opt "$pane" @agent_active_name "$(escape_hash "${RAW[ACTIVE]-}")"
 }
 
 # Give slot I of PANE the sanitized NAME, outside a full store_pane.
@@ -387,13 +442,14 @@ recompute_session_locked() {
 	flush
 }
 
-# Send the pane's queued writes, then update its session and redraw.
+# Send the pane's queued writes, then update its session.  tmux redraws every
+# client after each set-option, so nothing more is needed to redraw.
 after_pane_change() {
 	local pane=$1 session
 	flush
 	session=$(pane_session "$pane")
 	[[ -n $session ]] && recompute_session "$session"
-	refresh_clients
+	return 0
 }
 
 remove_pane() {
@@ -839,36 +895,36 @@ report_event() {
 	# A Claude pane either runs its agent or shows an attached background one.
 	if [[ $kind == claude ]]; then
 		if [[ -n $attached ]]; then
-			queue set-option -p -t "$pane" @agent_attached "$attached"
+			queue_pane_opt "$pane" @agent_attached "$attached"
 		else
-			queue set-option -pu -t "$pane" @agent_attached
+			queue_pane_opt "$pane" @agent_attached
 		fi
-		queue set-option -p -t "$pane" "@agent_${i}_main" "$main"
+		queue_pane_opt "$pane" "@agent_${i}_main" "$main"
 		if [[ -n $subs ]]; then
 			read -r count rollup <<<"$(agent_subagents_summary "$subs")"
-			queue set-option -p -t "$pane" "@agent_${i}_subagents" "$subs"
-			queue set-option -p -t "$pane" "@agent_${i}_subagents_n" "$count"
-			queue set-option -p -t "$pane" "@agent_${i}_subagents_state" "$rollup"
+			queue_pane_opt "$pane" "@agent_${i}_subagents" "$subs"
+			queue_pane_opt "$pane" "@agent_${i}_subagents_n" "$count"
+			queue_pane_opt "$pane" "@agent_${i}_subagents_state" "$rollup"
 		elif [[ -n $SUBS ]]; then
-			queue set-option -pu -t "$pane" "@agent_${i}_subagents"
-			queue set-option -pu -t "$pane" "@agent_${i}_subagents_n"
-			queue set-option -pu -t "$pane" "@agent_${i}_subagents_state"
+			queue_pane_opt "$pane" "@agent_${i}_subagents"
+			queue_pane_opt "$pane" "@agent_${i}_subagents_n"
+			queue_pane_opt "$pane" "@agent_${i}_subagents_state"
 		fi
 		if [[ -n $tasks ]]; then
 			count=0
 			for _ in $tasks; do count=$((count + 1)); done
-			queue set-option -p -t "$pane" "@agent_${i}_tasks" "$tasks"
-			queue set-option -p -t "$pane" "@agent_${i}_tasks_n" "$count"
+			queue_pane_opt "$pane" "@agent_${i}_tasks" "$tasks"
+			queue_pane_opt "$pane" "@agent_${i}_tasks_n" "$count"
 		elif [[ -n $TASKS ]]; then
-			queue set-option -pu -t "$pane" "@agent_${i}_tasks"
-			queue set-option -pu -t "$pane" "@agent_${i}_tasks_n"
+			queue_pane_opt "$pane" "@agent_${i}_tasks"
+			queue_pane_opt "$pane" "@agent_${i}_tasks_n"
 		fi
 	fi
 	if [[ $kind == claude && $waiters != "$WAITERS" ]]; then
 		if [[ -n $waiters ]]; then
-			queue set-option -p -t "$pane" @agent_1_waiters "$waiters"
+			queue_pane_opt "$pane" @agent_1_waiters "$waiters"
 		else
-			queue set-option -pu -t "$pane" @agent_1_waiters
+			queue_pane_opt "$pane" @agent_1_waiters
 		fi
 	fi
 	after_pane_change "$pane"
@@ -970,7 +1026,7 @@ refresh_codex_name() {
 	local pane=$1 sid=$2 name=$3
 	[[ $(tmux_do display-message -p -t "$pane" '#{@agent_1_kind} #{@agent_1_sid}') == "codex $sid" ]] || return 0
 	set_slot_name "$pane" 1 "$name"
-	refresh_clients
+	return 0
 }
 
 watch_codex() {
@@ -1158,7 +1214,7 @@ refresh_name() {
 	i=$(find_slot "$sid")
 	[[ -n $i ]] || return 0
 	set_slot_name "$pane" "$i" "$name"
-	refresh_clients
+	return 0
 }
 
 # --- tmux-side commands ---------------------------------------------------------
@@ -1177,7 +1233,7 @@ reconcile() {
 	while IFS= read -r sid; do
 		[[ -n $sid ]] && recompute_session "$sid"
 	done < <(tmux_do list-sessions -F '#{session_id}' || true)
-	refresh_clients
+	return 0
 }
 
 # --- Attached background sessions ---------------------------------------------
@@ -1324,21 +1380,21 @@ focus_agents() {
 		if [[ $slot == 1 && -n $MAIN ]]; then
 			read -r verb next notify <<<"$(agent_transition "$MAIN" tmux viewed)"
 			if [[ $verb == set && $next != "$MAIN" ]]; then
-				queue set-option -p -t "$pane" @agent_1_main "$next"
+				queue_pane_opt "$pane" @agent_1_main "$next"
 				changed=1
 			fi
 		fi
 		read -r verb next notify <<<"$(agent_transition "${STATE[slot]-}" tmux viewed)"
 		if [[ $verb == set && $next != "${STATE[slot]-}" ]]; then
 			view_state "$slot" "$next"
-			queue set-option -p -t "$pane" "@agent_${slot}_state" "$next"
-			queue set-option -p -t "$pane" "@agent_${slot}_since" "${SINCE[slot]}"
+			queue_pane_opt "$pane" "@agent_${slot}_state" "$next"
+			queue_pane_opt "$pane" "@agent_${slot}_since" "${SINCE[slot]}"
 			write_pane_summary "$pane"
 			changed=1
 		fi
 		((changed)) && after_pane_change "$pane"
 	done < <(seeing_clients)
-	refresh_clients
+	return 0
 }
 
 # Ask the OpenCode TUI in PANE to focus the tab of agent session SID.
@@ -1518,7 +1574,7 @@ rename_agent() {
 	# The slot may have changed while the agent renamed itself.
 	[[ $(get_pane_opt "$pane" "@agent_${slot}_sid") == "$sid" ]] || return 0
 	set_slot_name "$pane" "$slot" "$name"
-	refresh_clients
+	return 0
 }
 
 # Open a rename prompt in CLIENT for the agent on sidebar row ROW.  The answer
@@ -1572,7 +1628,7 @@ toggle_keys() {
 		tmux_ok set-option -g @tmux-orchestrator-keys-list "#[fg=colour8]${list//$'\n'/#[nl]}#[default]#[nl]"
 		tmux_ok set-option -g @tmux-orchestrator-keys 1 \; set-option -gu @tmux-orchestrator-options \; set-option -gu @tmux-orchestrator-options-info
 	fi
-	refresh_clients
+	return 0
 }
 
 # Open or close the options panel for every client; it closes the keys panel.
@@ -1582,7 +1638,7 @@ toggle_options() {
 	else
 		tmux_ok set-option -g @tmux-orchestrator-options 1 \; set-option -gu @tmux-orchestrator-keys
 	fi
-	refresh_clients
+	return 0
 }
 
 # Read the lib/options-panel entry CODE into OPT_* globals; fails when there is
@@ -1609,7 +1665,7 @@ toggle_option_info() {
 		tmux_ok set-option -g @tmux-orchestrator-info-text "$(escape_hash "$OPT_HELP")"
 		tmux_ok set-option -g @tmux-orchestrator-options-info "$1"
 	fi
-	refresh_clients
+	return 0
 }
 
 # Change the option of options panel line CODE (SPEC.md D15): a list of values
@@ -1679,7 +1735,7 @@ option_changed() {
 	elif [[ $1 == window ]]; then
 		apply_window_name
 	fi
-	refresh_clients
+	return 0
 }
 
 # Window names show the agent name of the active pane (SPEC.md D14).  `on`
@@ -1733,7 +1789,7 @@ toggle_sidebar() {
 	fi
 	tmux_ok set-option -g @tmux-orchestrator-enabled "$enabled"
 	tmux_ok set-option -g side-status "$side"
-	refresh_clients
+	return 0
 }
 
 # Send an OSC 9 notification to the terminal of the most recently active
@@ -1800,7 +1856,7 @@ cleanup_all() {
 	tmux_ok set-hook -gwu 'pane-died[90]'
 	tmux_ok set-hook -gwu 'pane-title-changed[90]'
 	tmux_ok set-option -g side-status off
-	refresh_clients
+	return 0
 }
 
 # The OpenCode adapter is a link to this copy's plugins/opencode, so updating or

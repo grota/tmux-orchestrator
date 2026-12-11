@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An agent event writes only the pane options it changes and no longer runs `refresh-client`.
 - The `? keys` entry and its panel moved to the top of the sidebar, next to `≡ options`.
 - With tmux's `focus-events` on, a client in a terminal window without focus no longer counts as viewing its agent: the agent still notifies, and its `done` state clears when the window gets focus.
 - The OpenCode adapter is linked on each plugin load when OpenCode is detected.
