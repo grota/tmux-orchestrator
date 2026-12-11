@@ -222,6 +222,8 @@ alias tmux-orchestrator="$(tmux show-options -gv @tmux-orchestrator-reporter)"
 | `notify pause`, `resume`, `toggle`       | Stop or restart all notifications. The sidebar keeps updating; pause survives reloads. |
 | `notify status`                          | Show whether notifications are paused and each channel's setting.                      |
 | `focus-agent --pane ID`                  | Go to an agent, as a notification click does.                                          |
+| `next-agent [CLIENT]`                    | Go to the next agent, as the next agent key does; without CLIENT, for the last active. |
+| `status [SESSION]`                       | Print the rollup icon and waiting counts of SESSION or all sessions, for a desktop bar. |
 | `toggle`                                 | Show or hide the sidebar.                                                              |
 | `reconcile`                              | Recompute every session summary after a crash or stale state.                          |
 | `gc`                                     | Remove agents of panes whose process exited (`remain-on-exit`).                        |

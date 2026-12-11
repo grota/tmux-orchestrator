@@ -99,6 +99,12 @@ report_state "$PB" blocked pb-blocked claude sb
 since "$P0" $((NOW - 20))
 since "$P1" $((NOW - 30))
 since "$PB" $((NOW - 10))
+
+# The status command prints the rollup icon and waiting counts for a desktop
+# bar: of every session, with one line per session, or of one session.
+assert_eq "$("$BIN" status)" $'◉ ◉1 ×1 ✓1\n× alpha ×1 ✓1\n◉ beta ◉1'
+assert_eq "$("$BIN" status beta)" '◉ ◉1'
+assert_eq "$("$BIN" status nosuch)" ''
 tmux -L "$S" select-window -t alpha:other
 "$BIN" next-agent "$C1"
 assert_eq "$(client_fmt "$C2" '#{pane_id}')" "$PB"
@@ -143,5 +149,11 @@ since "$PB" $(($(date +%s) + 100))
 "$BIN" next-agent "$C1"
 assert_eq "$(client_fmt "$C1" '#{pane_id}')" "$PB"
 assert_eq "$(tail -n 1 "$RAISE_LOG")" "$C1 $PB"
+
+# Without a client, as from a desktop bar, the most recently active client goes.
+since "$P0" $(($(date +%s) + 200))
+"$BIN" next-agent
+assert_eq "$(client_fmt "$C1" '#{pane_id}')" "$P0"
+assert_eq "$(tail -n 1 "$RAISE_LOG")" "$C1 $P0"
 
 printf 'next agent tests passed\n'

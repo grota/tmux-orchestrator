@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `status` reporter command: prints the rollup icon and waiting counts of one or all tmux sessions, for a desktop bar.
+- `next-agent` without a client acts for the most recently active client.
 - Agent messaging: `agents`, `send`, `wait` and `read` reporter commands let Claude Code and Codex agents message each other.
 - `agent-messaging` skill in the Claude Code and Codex plugins.
 - A Codex pane gets its `idle` row as soon as Codex starts, before the first prompt.

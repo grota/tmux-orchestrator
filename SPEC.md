@@ -30,6 +30,10 @@ _Avoid_: selected agent, current agent, active agent
 An optional key binding that brings the user to the next agent across all tmux sessions, those that need attention first.
 _Avoid_: attention key, jump key
 
+**Bar status**:
+The text the `status` command prints for a desktop bar: the rollup icon and waiting counts of one tmux session or of all.
+_Avoid_: tray status, widget text
+
 **Agent kind**:
 The product an agent belongs to: Claude Code, Codex, or OpenCode.
 _Avoid_: agent type, agent name
@@ -1142,6 +1146,25 @@ Pressing the key SHALL bring the user to another agent, across all tmux sessions
 - **WHEN** `M-a` is already bound in the root table by the user and the next agent key is set to `M-a` in `root`
 - **THEN** the user's binding stays and the next agent key is not bound
 
+#### Scenario: Run from outside tmux
+
+- **WHEN** `next-agent` runs without a client, as from a desktop bar
+- **THEN** the most recently active client that is not in control mode is the pressing client, and nothing happens when there is none
+
+### Bar status
+
+The `status` command SHALL print the bar status for a desktop bar. Its first line MUST be the sidebar's state icon for the rollup of the given tmux session's agents, or of every agent when no session is given, followed by `◉N`, `×N` and `✓N` for each non-zero count of `blocked`, `error` and `done` agents. Without a session, one line per agent session MUST follow, with its icon, name and counts. The output MUST be empty when there are no agents or no tmux server, so a bar can hide itself.
+
+#### Scenario: All sessions
+
+- **WHEN** session `alpha` has one `error` and one `done` agent and session `beta` one `blocked` agent
+- **THEN** `status` prints `◉ ◉1 ×1 ✓1`, then `× alpha ×1 ✓1` and `◉ beta ◉1`
+
+#### Scenario: One session
+
+- **WHEN** the user runs `status beta`
+- **THEN** it prints only `◉ ◉1`
+
 ### Keys panel
 
 The sidebar SHALL start with a right-aligned row holding a clickable `? keys` entry that opens and closes the keys panel for all clients. The open panel MUST list the toggle key and every tmux key binding whose command calls the reporter, with its key table, key and reporter subcommand, read when the panel opens. It MUST NOT list fixed mouse actions or tmux's own border actions.
@@ -2217,3 +2240,19 @@ Every `set-option` makes tmux redraw every attached client in full, panes and si
 - An agent event that changes no total redraws clients once, not twice.
 - The reporter reads the totals with `show-options` without `-A`, so an inherited value never counts as stored. When the read fails, every total is written.
 - Reporters of different panes in one session update the totals one at a time, each from a fresh count.
+
+### D26. A desktop bar reads the session totals through a command
+
+Users want the sidebar's attention signal and the next agent key outside the terminal, in a desktop bar such as Noctalia. A bar can poll a command and run one on click, but it has no tmux client.
+
+**Considered options**
+
+- **A bar plugin per desktop shell that reads tmux itself.** Rejected: one plugin per shell, each repeating the rollup rules.
+- **Push the status to a file on every agent event.** Rejected: another write on every event, and a stale file after a crash.
+- **A `status` command the bar polls, and `next-agent` without a client.** Chosen.
+
+**Consequences**
+
+- Any bar that runs commands works, with no code of this project inside it.
+- The bar updates on its own interval, not on each agent event.
+- A click from the bar acts for the most recently active client, which may be in another terminal window; the raise command brings that window forward.

@@ -592,11 +592,15 @@ focus_agent() {
 # then done, the longest waiting first), then the others in sidebar order.  An
 # agent that became blocked, error or done since the previous press comes
 # first; otherwise the agent after the one CLIENT views is chosen, wrapping
-# around, so repeated presses go through every agent.
+# around, so repeated presses go through every agent.  Without CLIENT, as from
+# a desktop bar, the most recently active client presses.
 next_agent() {
 	local client=$1 pane i rank since order=0 cur slot entry sorted next='' first='' fresh='' found=0
 	local last now
 	local -a list=()
+	# Without a client, as from a desktop bar, the most recently active one.
+	[[ -n $client ]] || client=$(tmux_do list-clients -f '#{!=:#{client_control_mode},1}' \
+		-F '#{client_activity} #{client_name}' | sort -rn | awk 'NR == 1 { print $2 }')
 	[[ -n $client ]] || return 0
 	last=$(get_global @tmux-orchestrator-next-agent-at)
 	[[ $last =~ ^[0-9]+$ ]] || last=0
@@ -2190,6 +2194,49 @@ read_agent() {
 		tail -n "$lines"
 }
 
+# status [SESSION]
+# Print, for a desktop bar, the rollup icon of SESSION, or of every session
+# when none is given, followed by the blocked, error and done counts as the
+# sidebar shows them.  Without a session, one line per agent session follows.
+# Prints nothing when there are no agents.
+state_glyph() {
+	case "$1" in
+	working) printf '●' ;;
+	blocked) printf '◉' ;;
+	error) printf '×' ;;
+	done) printf '✓' ;;
+	idle) printf '○' ;;
+	*) printf '·' ;;
+	esac
+}
+
+status_counts() {
+	local out=''
+	(($1 > 0)) && out+=" ◉$1"
+	(($2 > 0)) && out+=" ×$2"
+	(($3 > 0)) && out+=" ✓$3"
+	printf '%s' "$out"
+}
+
+bar_status() {
+	local want=${1-} name count rollup b e d blocked=0 error=0 finished=0 found=0
+	local -a states=() lines=()
+	while IFS=$US read -r name count rollup b e d; do
+		[[ -z $want || $name == "$want" ]] || continue
+		[[ $count =~ ^[0-9]+$ ]] && ((count > 0)) || continue
+		[[ $b =~ ^[0-9]+$ ]] || b=0
+		[[ $e =~ ^[0-9]+$ ]] || e=0
+		[[ $d =~ ^[0-9]+$ ]] || d=0
+		found=1
+		states+=("$rollup")
+		blocked=$((blocked + b)) error=$((error + e)) finished=$((finished + d))
+		lines+=("$(state_glyph "$rollup") $name$(status_counts "$b" "$e" "$d")")
+	done < <(tmux_do list-sessions -F "#{session_name}$US#{@agent_count}$US#{@agent_rollup}$US#{@agent_blocked_n}$US#{@agent_error_n}$US#{@agent_done_n}" || true)
+	((found)) || return 0
+	printf '%s%s\n' "$(state_glyph "$(agent_rollup "${states[@]}")")" "$(status_counts "$blocked" "$error" "$finished")"
+	[[ -n $want ]] || printf '%s\n' "${lines[@]}"
+}
+
 usage() {
 	cat <<'EOF'
 usage: tmux-orchestrator <command> [options]
@@ -2201,7 +2248,9 @@ usage: tmux-orchestrator <command> [options]
   refresh-name  re-read the agent name from `claude agents --json`
   focus         update the agents of the panes clients view
   focus-agent   bring a client to an agent: --pane ID [--session-id ID]
-  next-agent CLIENT  bring CLIENT to the next agent, those that need attention first
+  next-agent [CLIENT]  bring CLIENT, else the most recently active client, to the
+                next agent, those that need attention first
+  status [SESSION]  print the rollup icon and waiting counts of SESSION or all
   select ROW    act on a sidebar row
   rename ROW NAME  rename the agent on a sidebar row (%P:<slot>) in the agent
   rename-prompt ROW CLIENT  ask CLIENT for a new name for that agent
@@ -2356,6 +2405,7 @@ main() {
 		[[ -n $pane && -n $socket ]] && set_pane_opt "$pane" @agent_socket "$socket"
 		;;
 	next-agent) next_agent "${1-}" ;;
+	status) bar_status "${1-}" ;;
 	watch-codex) watch_codex "${1-}" "${2-}" ;;
 	focus-agent)
 		local pane='' sid=''
