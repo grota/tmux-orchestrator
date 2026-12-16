@@ -1148,8 +1148,13 @@ Pressing the key SHALL bring the user to another agent, across all tmux sessions
 
 #### Scenario: Run from outside tmux
 
-- **WHEN** `next-agent` runs without a client, as from a desktop bar
+- **WHEN** `next-agent` runs without a client, as from a desktop bar, and no client's terminal window is known to have focus
 - **THEN** the most recently active client that is not in control mode is the pressing client, and nothing happens when there is none
+
+#### Scenario: Desktop key pressed in a tmux terminal
+
+- **WHEN** `focus-events` is on, `next-agent` runs without a client, as from a desktop key binding, and a client's terminal window has focus
+- **THEN** that client is the pressing client, even when another client was active later; with several clients marked `focused`, the most recently active of them is
 
 ### Bar status
 
@@ -2256,4 +2261,6 @@ Users want the sidebar's attention signal and the next agent key outside the ter
 
 - Any bar that runs commands works, with no code of this project inside it.
 - The bar updates on its own interval, not on each agent event.
-- A click from the bar acts for the most recently active client, which may be in another terminal window; the raise command brings that window forward.
+- `next-agent` without a client acts for the client tmux marks `focused`, so a desktop-wide key does the same as the next agent key when pressed in a tmux terminal. tmux knows this on any desktop, so no window manager is asked.
+- When no client has focus, or `focus-events` is off, it acts for the most recently active client, which may be in another terminal window; the raise command brings that window forward.
+- `switch-client -c` marks the client it moves as `focused` until its terminal reports a focus change, so several clients can be marked at once. The most recently active of them is chosen.

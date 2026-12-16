@@ -649,14 +649,18 @@ focus_agent() {
 # agent that became blocked, error or done since the previous press comes
 # first; otherwise the agent after the one CLIENT views is chosen, wrapping
 # around, so repeated presses go through every agent.  Without CLIENT, as from
-# a desktop bar, the most recently active client presses.
+# a desktop bar or a desktop key, the pressing client is the one whose terminal
+# window has focus, else the most recently active one.
 next_agent() {
 	local client=$1 pane i rank since order=0 cur slot entry sorted next='' first='' fresh='' found=0
-	local last now
+	local last now focused=0
 	local -a list=()
-	# Without a client, as from a desktop bar, the most recently active one.
-	[[ -n $client ]] || client=$(tmux_do list-clients -f '#{!=:#{client_control_mode},1}' \
-		-F '#{client_activity} #{client_name}' | sort -rn | awk 'NR == 1 { print $2 }')
+	if [[ -z $client ]]; then
+		# Without focus-events the focused flag is never updated.
+		[[ $(get_global focus-events) == on ]] && focused='#{m:*focused*,#{client_flags}}'
+		client=$(tmux_do list-clients -f '#{!=:#{client_control_mode},1}' \
+			-F "$focused #{client_activity} #{client_name}" | sort -k1,1nr -k2,2nr | awk 'NR == 1 { print $3 }')
+	fi
 	[[ -n $client ]] || return 0
 	last=$(get_global @tmux-orchestrator-next-agent-at)
 	[[ $last =~ ^[0-9]+$ ]] || last=0
@@ -2304,8 +2308,9 @@ usage: tmux-orchestrator <command> [options]
   refresh-name  re-read the agent name from `claude agents --json`
   focus         update the agents of the panes clients view
   focus-agent   bring a client to an agent: --pane ID [--session-id ID]
-  next-agent [CLIENT]  bring CLIENT, else the most recently active client, to the
-                next agent, those that need attention first
+  next-agent [CLIENT]  bring CLIENT, else the client in the focused terminal
+                window, else the most recently active one, to the next agent,
+                those that need attention first
   status [SESSION]  print the rollup icon and waiting counts of SESSION or all
   select ROW    act on a sidebar row
   rename ROW NAME  rename the agent on a sidebar row (%P:<slot>) in the agent

@@ -22,8 +22,9 @@ pane_of() { tmux -L "$S" display -p -t "$1" '#{pane_id}'; }
 # FORMAT read for client NAME, and the client attached to SESSION.
 client_fmt() { tmux -L "$S" list-clients -F "#{client_name} $2" | awk -v c="$1" '$1 == c { print $2 }'; }
 client_of() { tmux -L "$S" list-clients -F '#{client_session} #{client_name}' | awk -v s="$1" '$1 == s { print $2 }'; }
+# attach SESSION [INPUT]: attach a client, typing what the fifo INPUT gets.
 attach() {
-	(env -u TMUX TERM=xterm-256color timeout 60 script -qefc "tmux -L $S attach -t $1" "$TMP/$1.log" >/dev/null 2>&1) &
+	(env -u TMUX TERM=xterm-256color timeout 60 script -qefc "tmux -L $S attach -t $1" "$TMP/$1.log" <"${2:-/dev/null}" >/dev/null 2>&1) &
 	local i
 	for i in $(seq 1 30); do
 		[[ -n $(client_of "$1") ]] && break
@@ -155,5 +156,90 @@ since "$P0" $(($(date +%s) + 200))
 "$BIN" next-agent
 assert_eq "$(client_fmt "$C1" '#{pane_id}')" "$P0"
 assert_eq "$(tail -n 1 "$RAISE_LOG")" "$C1 $P0"
+
+# With focus-events on, the client whose terminal window has focus goes, even
+# when another one was active later.  No client shows the agent's session, so
+# the client brought to it is the one that presses.
+kill "$C1_PID" 2>/dev/null || true
+C1_PID=
+for _ in $(seq 1 30); do
+	[[ -z $(client_of alpha) ]] && break
+	sleep 0.1
+done
+tmux -L "$S" new-session -d -s gamma -x 120 -y 40 'sleep 300'
+tmux -L "$S" new-session -d -s delta -x 120 -y 40 'sleep 300'
+mkfifo "$TMP/gamma.in" "$TMP/delta.in"
+exec 7<>"$TMP/gamma.in" 8<>"$TMP/delta.in"
+attach gamma "$TMP/gamma.in"
+C1_PID=$!
+attach delta "$TMP/delta.in"
+C2_PID=$!
+CF=$(client_of gamma)
+CR=$(client_of delta)
+# Waits until FORMAT of client NAME matches the pattern WANT.
+wait_client() {
+	local i
+	for i in $(seq 1 50); do
+		[[ $(client_fmt "$1" "$2") == $3 ]] && return 0
+		sleep 0.1
+	done
+	fail "client $1: $2 is not $3"
+}
+FOCUSED='#{m:*focused*,#{client_flags}}'
+# press_from_desktop REPORT: puts both clients back in their own sessions, sends
+# CF the focus REPORT (I or O) and CR a focus-out, types in CR so that it was
+# active later, and runs next-agent without a client.  PRESSED is the client
+# that went to the agent.  The reports come after switch-client, because tmux
+# marks a client it switches as focused.
+press_from_desktop() {
+	local want=0 i
+	[[ $1 == I ]] && want=1
+	tmux -L "$S" switch-client -c "$CF" -t gamma
+	tmux -L "$S" switch-client -c "$CR" -t delta
+	printf '\033[%s' "$1" >&7
+	printf '\033[O' >&8
+	wait_client "$CF" "$FOCUSED" "$want"
+	wait_client "$CR" "$FOCUSED" 0
+	sleep 1.1
+	printf x >&8
+	for i in $(seq 1 50); do
+		(($(client_fmt "$CR" '#{client_activity}') > $(client_fmt "$CF" '#{client_activity}'))) && break
+		sleep 0.1
+	done
+	(($(client_fmt "$CR" '#{client_activity}') > $(client_fmt "$CF" '#{client_activity}'))) ||
+		fail 'typing did not make the client the most recently active'
+	since "$PB" $(($(date +%s) + 300))
+	: >"$RAISE_LOG"
+	"$BIN" next-agent
+	PRESSED=$(awk 'END { print $1 }' "$RAISE_LOG")
+}
+assert_eq "$(tmux -L "$S" show-options -gv focus-events)" on
+press_from_desktop I
+assert_eq "$PRESSED" "$CF"
+
+# With another application in front, the most recently active client goes.
+press_from_desktop O
+assert_eq "$PRESSED" "$CR"
+
+# With focus-events off the focused flag means nothing.  tmux then ignores the
+# reports, so the flags are set before it is turned off.
+press_from_desktop I
+assert_eq "$PRESSED" "$CF"
+tmux -L "$S" switch-client -c "$CF" -t gamma
+tmux -L "$S" set-option -g focus-events off
+assert_eq "$(client_fmt "$CF" "$FOCUSED")" 1
+assert_eq "$(client_fmt "$CR" "$FOCUSED")" 0
+since "$PB" $(($(date +%s) + 300))
+"$BIN" next-agent
+assert_eq "$(tail -n 1 "$RAISE_LOG")" "$CR $PB"
+tmux -L "$S" set-option -g focus-events on
+
+# When tmux calls both focused, the most recently active one goes.
+tmux -L "$S" switch-client -c "$CF" -t gamma
+tmux -L "$S" switch-client -c "$CR" -t delta
+assert_eq "$(client_fmt "$CR" "$FOCUSED")" 1
+since "$PB" $(($(date +%s) + 300))
+"$BIN" next-agent
+assert_eq "$(tail -n 1 "$RAISE_LOG")" "$CR $PB"
 
 printf 'next agent tests passed\n'
